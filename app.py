@@ -80,9 +80,23 @@ BRAKE_DUE_WARN_DAYS = 14
 # Vehicle Nos are compared ignoring spaces and letter case.
 LORRY_5000_KM_VEHICLES = {"LB8797", "227-4969"}
 
+# Vehicles that are hidden from the Service Details, Chemical Additive
+# Details, Diesel System Tune - Up and Brake Piston Cleaning pages (Mileage
+# Lines and reports/PDFs), e.g. because the vehicle was sold. Compared
+# ignoring spaces, hyphens and letter case. Add more Vehicle Nos here if
+# other vehicles are sold later.
+HIDDEN_FROM_REPORTS_VEHICLES = {"LO9819"}
+
 
 def _normalize_vno(vno):
     return re.sub(r"\s+", "", str(vno)).upper()
+
+
+def is_hidden_from_reports(vno):
+    """True for vehicles that must not appear in the Mileage Lines / reports
+    (see HIDDEN_FROM_REPORTS_VEHICLES)."""
+    key = re.sub(r"[\s\-]+", "", str(vno)).upper()
+    return key in {re.sub(r"[\s\-]+", "", str(v)).upper() for v in HIDDEN_FROM_REPORTS_VEHICLES}
 
 
 EVENT_TYPES = ["Service", "Repair", "Accident", "Recall", "Inspection", "Other"]
@@ -1145,6 +1159,9 @@ def build_mileage_lines_html(log_df, vehicles, red_below_km=None, kind=None):
     last_type = kind["mileage_type"]
     interval_fn = kind["interval"]
 
+    # Vehicles that were sold (see HIDDEN_FROM_REPORTS_VEHICLES) are left out.
+    vehicles = [v for v in vehicles if not is_hidden_from_reports(v)]
+
     # Lines are ordered by km left to the next service, smallest first
     # (overdue vehicles with negative values come first); vehicles whose
     # value can't be calculated go last, in Vehicle No order.
@@ -1416,14 +1433,17 @@ def km_to_next_service(log_df, vehicle_no, kind=None):
 
 def build_serviced_report_rows(log_df, vehicle_types=None, kind=None):
     """One row per vehicle (optionally limited to the given Vehicle Types),
-    leaving out the Others vehicle type. Rows are grouped Bike, Lorry, then
-    Car/Cab, and within each group ordered by KM left to the next service,
-    smallest first (overdue vehicles first); vehicles whose value can't be
-    calculated go last in their group."""
+    leaving out the Others vehicle type and sold vehicles. Rows are grouped
+    Bike, Lorry, then Car/Cab, and within each group ordered by KM left to
+    the next service, smallest first (overdue vehicles first); vehicles
+    whose value can't be calculated go last in their group."""
     rows = []
     for vno, info in vehicle_details.items():
         vtype = info.get("Vehicle Type", "")
         if is_excluded_vehicle_type(vtype):
+            continue
+        # Sold vehicles are hidden from all reports.
+        if is_hidden_from_reports(vno):
             continue
         if vehicle_types and vtype not in vehicle_types:
             continue
@@ -2554,7 +2574,11 @@ elif phase in (
                 lines_vehicle_type = st.selectbox(
                     "Vehicle Type", vehicle_types_available, key=f"mil_lines_vehicle_type_{kind['key']}"
                 )
-                lines_vehicles = sorted(v for v, t in vehicle_map.items() if t == lines_vehicle_type)
+                # Sold vehicles (HIDDEN_FROM_REPORTS_VEHICLES) are not listed.
+                lines_vehicles = sorted(
+                    v for v, t in vehicle_map.items()
+                    if t == lines_vehicle_type and not is_hidden_from_reports(v)
+                )
 
                 if not lines_vehicles:
                     st.info("No vehicles found for this Vehicle Type.")
