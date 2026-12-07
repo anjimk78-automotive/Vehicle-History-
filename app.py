@@ -2242,7 +2242,7 @@ elif phase == "View":
         })
 
         export_table_cols = [
-            "Date", "Mileage (KM)", "Place",
+            "Date", "Mileage (KM)", "Event Type", "Vehicle Part", "Place",
             "Description of Goods / Service", "Cost", "Total Amount",
         ]
         export_table_df = table_df.loc[in_range, export_table_cols]
@@ -2256,7 +2256,7 @@ elif phase == "View":
         csv_writer.writerow(export_table_cols)
         for row in export_table_df.itertuples(index=False, name=None):
             csv_writer.writerow(row)
-        csv_writer.writerow(["Total", "", "", "", f"{export_total:,.2f}", ""])
+        csv_writer.writerow(["Total", "", "", "", "", "", f"{export_total:,.2f}", ""])
 
         st.download_button(
             "⬇️ Download filtered results as CSV",
