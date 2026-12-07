@@ -2199,14 +2199,45 @@ elif phase == "View":
             unsafe_allow_html=True,
         )
 
+        # Time range for the download only (the table above is not affected).
+        record_dates = pd.to_datetime(
+            df["Date"].apply(lambda v: pd.to_datetime(v, errors="coerce")), errors="coerce"
+        ).dropna()
+        today = date.today()
+        first_date = min(record_dates.min().date(), today) if not record_dates.empty else today
+
+        st.markdown("##### 📅 Download Time Range")
+        d1, d2 = st.columns(2)
+        with d1:
+            from_date = st.date_input(
+                "From date", value=first_date,
+                min_value=min(first_date, date(2000, 1, 1)), key="view_from_date",
+            )
+        with d2:
+            to_date = st.date_input(
+                "To date", value=today,
+                min_value=min(first_date, date(2000, 1, 1)), key="view_to_date",
+            )
+        if from_date > to_date:
+            st.error("'From date' cannot be after 'To date'.")
+
+        filtered_dates = pd.to_datetime(
+            filtered["Date"].apply(lambda v: pd.to_datetime(v, errors="coerce")), errors="coerce"
+        ).dt.normalize()
+        in_range = filtered_dates.between(pd.Timestamp(from_date), pd.Timestamp(to_date))
+        export_rows = filtered[in_range]
+        export_total = sum(to_number(c) for c in export_rows["Cost"])
+        if from_date <= to_date:
+            st.caption(f"{len(export_rows)} record(s) in the selected range.")
+
         vn_type_pairs = sorted({
             f"{vn} ({vt})" if vt else vn
-            for vn, vt in zip(filtered["Vehicle No"], filtered["Vehicle Type"])
+            for vn, vt in zip(export_rows["Vehicle No"], export_rows["Vehicle Type"])
             if vn
         })
         event_part_pairs = sorted({
             f"{et} - {vp}" if vp else et
-            for et, vp in zip(filtered["Event Type"], filtered["Vehicle Part"])
+            for et, vp in zip(export_rows["Event Type"], export_rows["Vehicle Part"])
             if et
         })
 
@@ -2214,7 +2245,7 @@ elif phase == "View":
             "Date", "Mileage (KM)", "Place",
             "Description of Goods / Service", "Cost", "Total Amount",
         ]
-        export_table_df = table_df[export_table_cols]
+        export_table_df = table_df.loc[in_range, export_table_cols]
 
         export_buffer = io.StringIO()
         csv_writer = csv.writer(export_buffer)
@@ -2225,13 +2256,14 @@ elif phase == "View":
         csv_writer.writerow(export_table_cols)
         for row in export_table_df.itertuples(index=False, name=None):
             csv_writer.writerow(row)
-        csv_writer.writerow(["Total", "", "", "", f"{total_amount:,.2f}", ""])
+        csv_writer.writerow(["Total", "", "", "", f"{export_total:,.2f}", ""])
 
         st.download_button(
             "⬇️ Download filtered results as CSV",
             export_buffer.getvalue().encode("utf-8-sig"),
-            file_name="vehicle_history_export.csv",
+            file_name=f"vehicle_history_{from_date.isoformat()}_to_{to_date.isoformat()}.csv",
             mime="text/csv",
+            disabled=from_date > to_date or export_rows.empty,
         )
 
 # =========================================================================
