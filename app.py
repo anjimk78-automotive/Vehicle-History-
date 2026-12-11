@@ -1207,6 +1207,10 @@ def build_mileage_lines_html(log_df, vehicles, red_below_km=None, kind=None):
         rider_name = str(vehicle_details.get(vno, {}).get("Rider", "")).strip()
         rider_html = f'<div class="rider">({html.escape(rider_name)})</div>' if rider_name else ""
 
+        # Others (Fork Lift, Generator, ...) record Hours and have no next service.
+        is_hours = is_hours_vehicle_type(vehicle_map.get(vno, ""))
+        unit = "hrs" if is_hours else "km"
+
         s_val = _fmt_mileage(serviced[0]) if serviced else "—"
         s_date = html.escape(serviced[1]) if serviced else "&nbsp;"
         w_val = _fmt_mileage(weekly[0]) if weekly else "—"
@@ -1231,7 +1235,7 @@ def build_mileage_lines_html(log_df, vehicles, red_below_km=None, kind=None):
         # between those two boxes. Plain line if either value is missing.
         if serviced and weekly:
             diff_val = to_number(weekly[0]) - to_number(serviced[0])
-            diff_html = f'<div class="diff"><span>{html.escape(_fmt_mileage(diff_val))} km</span></div>'
+            diff_html = f'<div class="diff"><span>{html.escape(_fmt_mileage(diff_val))} {unit}</span></div>'
         else:
             diff_html = '<div class="seg mid"></div>'
 
@@ -1254,6 +1258,16 @@ def build_mileage_lines_html(log_df, vehicles, red_below_km=None, kind=None):
             if km_low or date_low:
                 next_box_class = "nextsvc low"
 
+        if is_hours:
+            tail_html = ""
+        else:
+            tail_html = f"""{remaining_html}
+            <div class="col wide">
+              <div class="cap">{html.escape(kind["next_caption"])}</div>
+              <div class="box {next_box_class}">{html.escape(n_val)}</div>
+              <div class="dt">{n_note}</div>
+            </div>"""
+
         rows_html.append(f"""
         <div class="row">
           <div class="vlabel">
@@ -1269,16 +1283,11 @@ def build_mileage_lines_html(log_df, vehicles, red_below_km=None, kind=None):
             </div>
             {diff_html}
             <div class="col">
-              <div class="cap">Weekly Mileage</div>
+              <div class="cap">{"Weekly Hours" if is_hours else "Weekly Mileage"}</div>
               <div class="box weekly">{html.escape(w_val)}</div>
               <div class="dt">{w_date}</div>
             </div>
-            {remaining_html}
-            <div class="col wide">
-              <div class="cap">{html.escape(kind["next_caption"])}</div>
-              <div class="box {next_box_class}">{html.escape(n_val)}</div>
-              <div class="dt">{n_note}</div>
-            </div>
+            {tail_html}
             <div class="seg long"></div>
           </div>
         </div>
@@ -1347,6 +1356,7 @@ def build_mileage_timeline_html(log_df, vehicle_no):
     rider_name = str(vehicle_details.get(vehicle_no, {}).get("Rider", "")).strip()
     rider_html = f'<div class="rider">({html.escape(rider_name)})</div>' if rider_name else ""
 
+    unit = "hrs" if is_hours_vehicle_type(vehicle_map.get(vehicle_no, "")) else "km"
     parts = ['<div class="seg short"></div>']
     prev_mileage = None
     for _, entry in sub.iterrows():
@@ -1354,7 +1364,7 @@ def build_mileage_timeline_html(log_df, vehicle_no):
         current = to_number(entry["Mileage (KM)"])
         if prev_mileage is not None:
             parts.append(
-                f'<div class="diff"><span>{html.escape(_fmt_mileage(current - prev_mileage))} km</span></div>'
+                f'<div class="diff"><span>{html.escape(_fmt_mileage(current - prev_mileage))} {unit}</span></div>'
             )
         parts.append(f"""
             <div class="col">
@@ -1428,12 +1438,21 @@ def is_excluded_vehicle_type(vehicle_type):
     return str(vehicle_type).strip().lower() in EXCLUDED_VEHICLE_TYPES
 
 
+def is_hours_vehicle_type(vehicle_type):
+    """True for the Others vehicle type (Fork Lift, Generator, ...). These
+    have no mileage: they record Hours instead, and are only shown (no next
+    service) on the Service Details page."""
+    return is_excluded_vehicle_type(vehicle_type)
+
+
 def vehicle_type_group_rank(vehicle_type):
     """Report group order: Bike (0), Lorry (1), Car/Cab (2); a
-    vehicle with a blank Vehicle Type goes last (3)."""
+    vehicle with a blank Vehicle Type goes last (3), Others after that (4)."""
     vtype = str(vehicle_type).strip().lower()
     if not vtype:
         return 3
+    if is_hours_vehicle_type(vtype):
+        return 4
     if "lorry" in vtype:
         return 1
     if "car" in vtype or "cab" in vtype:
@@ -1464,7 +1483,8 @@ def build_serviced_report_rows(log_df, vehicle_types=None, kind=None):
     rows = []
     for vno, info in vehicle_details.items():
         vtype = info.get("Vehicle Type", "")
-        if is_excluded_vehicle_type(vtype):
+        # Others (Fork Lift, Generator, ...) appear in the Service report only.
+        if is_excluded_vehicle_type(vtype) and (kind or SERVICE_KIND) is not SERVICE_KIND:
             continue
         # Sold vehicles are hidden from all reports.
         if is_hidden_from_reports(vno):
@@ -1509,6 +1529,7 @@ def serviced_line_data(log_df, vehicle_no, kind=None):
         "remaining": None,
         "remaining_km": None,
         "date_low": bool(due_info and due_info[1] <= BRAKE_DUE_WARN_DAYS),
+        "is_hours": is_hours_vehicle_type(vehicle_map.get(vehicle_no, "")),
     }
     if serviced and interval:
         data["n_val"] = _fmt_mileage(to_number(serviced[0]) + interval)
@@ -1520,7 +1541,7 @@ def serviced_line_data(log_df, vehicle_no, kind=None):
         data["n_val"] = "—"
         data["n_note"] = "Oil type not set" if serviced else ""
     if serviced and weekly:
-        data["diff"] = f"{_fmt_mileage(to_number(weekly[0]) - to_number(serviced[0]))} km"
+        data["diff"] = f"{_fmt_mileage(to_number(weekly[0]) - to_number(serviced[0]))} {'hrs' if data['is_hours'] else 'km'}"
     if serviced and interval and weekly:
         remaining_km = (to_number(serviced[0]) + interval) - to_number(weekly[0])
         data["remaining_km"] = remaining_km
@@ -1536,7 +1557,7 @@ def build_serviced_report_pdf(rows, log_df, kind=None):
     grouped Bike, Lorry, Car/Cab. `rows` must already be ordered (see
     build_serviced_report_rows)."""
     kind = kind or SERVICE_KIND
-    group_names = {0: "Bike", 1: "Lorry", 2: "Car/Cab", 3: "No Vehicle Type"}
+    group_names = {0: "Bike", 1: "Lorry", 2: "Car/Cab", 3: "No Vehicle Type", 4: "Others"}
     buffer = io.BytesIO()
     page_w, page_h = A4
     c = canvas.Canvas(buffer, pagesize=(page_w, page_h))
@@ -1640,7 +1661,9 @@ def build_serviced_report_pdf(rows, log_df, kind=None):
         x += 26 * mm
         draw_seg_text(x, 17 * mm, d["diff"])
         x += 17 * mm
-        draw_col(x, 26 * mm, "Weekly Mileage", d["w_val"], d["w_date"], colors.white, black, stroke=colors.HexColor("#f2b705"))
+        draw_col(x, 26 * mm, "Weekly Hours" if d["is_hours"] else "Weekly Mileage", d["w_val"], d["w_date"], colors.white, black, stroke=colors.HexColor("#f2b705"))
+        if d["is_hours"]:
+            return  # Others (Fork Lift, Generator, ...): no next service
         x += 26 * mm
         draw_seg_text(x, 17 * mm, d["remaining"])
         x += 17 * mm
@@ -2468,7 +2491,12 @@ elif phase in (
         )
         st.markdown("---")
 
-    vehicle_types_available = sorted({t for t in vehicle_map.values() if t and not is_excluded_vehicle_type(t)})
+    # Others (Fork Lift, Generator, ...) are available in Mileage Inspection
+    # and Service Details only.
+    vehicle_types_available = sorted({
+        t for t in vehicle_map.values()
+        if t and (not is_excluded_vehicle_type(t) or phase in ("Mileage Inspection", "Service Details"))
+    })
     # Half service applies to Lorry and Car/Cab only; chemical additive
     # applies to Lorry and Car/Cab only; Diesel System Tune - Up applies to
     # Lorry only; Brake Piston Cleaning applies to Lorry and Car/Cab only.
@@ -2518,7 +2546,16 @@ elif phase in (
                 and (m != "Diesel System Tune - Up Changed" or DIESEL_KIND["applies"](ml_vehicle_type))
                 and (m != "Brake Piston Cleaning Mileage" or BRAKE_KIND["applies"](ml_vehicle_type))
             ]
-            ml_mileage_type = st.selectbox("Mileage Type *", ml_mileage_type_options, key="mil_mileage_type")
+            # Others (Fork Lift, Generator, ...) record Hours, not Mileage, so
+            # the labels change to "Type" and "Hours".
+            ml_is_hours = is_hours_vehicle_type(ml_vehicle_type)
+            if ml_is_hours:
+                ml_mileage_type = st.selectbox(
+                    "Type *", ml_mileage_type_options, key="mil_mileage_type",
+                    format_func=lambda m: {"Weekly Mileage": "Weekly Hours", "Serviced Mileage": "Serviced Hours"}.get(m, m),
+                )
+            else:
+                ml_mileage_type = st.selectbox("Mileage Type *", ml_mileage_type_options, key="mil_mileage_type")
             # Oil Type only applies to a service, so it appears when
             # Serviced Mileage is selected (outside the form so it shows live).
             # It is not shown for Weekly Mileage or Additive Changed Mileage.
@@ -2526,7 +2563,7 @@ elif phase in (
             # interval is fixed and doesn't depend on the oil). Other types
             # (bikes): a required selection, as the oil decides the interval.
             ml_oil_type = ""
-            if ml_mileage_type == "Serviced Mileage":
+            if ml_mileage_type == "Serviced Mileage" and not ml_is_hours:
                 if is_fixed_interval_type(ml_vehicle_type):
                     ml_oil_type = st.text_input(
                         "Oil Type (optional)",
@@ -2541,7 +2578,11 @@ elif phase in (
                 with f1:
                     ml_date = st.date_input("Date *", value=date.today(), key="mil_date")
                 with f2:
-                    ml_mileage = st.text_input("Mileage (KM) *", key="mil_mileage", placeholder="e.g. 12600")
+                    ml_label = "Hours" if ml_is_hours else "Mileage (KM)"
+                    ml_mileage = st.text_input(
+                        f"{ml_label} *", key="mil_mileage",
+                        placeholder="e.g. 1250" if ml_is_hours else "e.g. 12600",
+                    )
 
                 ml_submitted = st.form_submit_button("💾 Save", type="primary", use_container_width=True)
                 if ml_submitted:
@@ -2551,16 +2592,16 @@ elif phase in (
                     if not ml_vehicle_no:
                         ml_errors.append("Vehicle No is required.")
                     if not ml_str:
-                        ml_errors.append("Mileage (KM) is required.")
+                        ml_errors.append(f"{ml_label} is required.")
                     else:
                         try:
                             as_float = float(ml_str)
                             if as_float < 0:
-                                ml_errors.append("Mileage (KM) must be a positive number.")
+                                ml_errors.append(f"{ml_label} must be a positive number.")
                             else:
                                 ml_value = int(as_float) if as_float == int(as_float) else as_float
                         except ValueError:
-                            ml_errors.append("Mileage (KM) must be a number.")
+                            ml_errors.append(f"{ml_label} must be a number.")
 
                     if ml_errors:
                         for err in ml_errors:
@@ -2590,8 +2631,13 @@ elif phase in (
                 entries_view = (
                     vehicle_entries.sort_values(["Date", "Timestamp"], ascending=[False, False])
                     [["Vehicle No", "Mileage Type", "Date", "Mileage (KM)"]]
-                    .rename(columns={"Mileage (KM)": "Mileage"})
+                    .rename(columns={"Mileage (KM)": "Hours" if ml_is_hours else "Mileage"})
                 )
+                if ml_is_hours:
+                    entries_view = entries_view.rename(columns={"Mileage Type": "Type"})
+                    entries_view["Type"] = entries_view["Type"].replace(
+                        {"Weekly Mileage": "Weekly Hours", "Serviced Mileage": "Serviced Hours"}
+                    )
                 st.dataframe(entries_view, use_container_width=True, hide_index=True)
 
             # Mileage line for the selected vehicle: every Weekly Mileage and
@@ -2662,6 +2708,11 @@ elif phase in (
                             "+ 5000 km (Castrol) or + 2500 km (Bajaj Genuine). "
                             "A red Next Service box means 500 km or fewer are left."
                         )
+                        if is_hours_vehicle_type(lines_vehicle_type):
+                            st.caption(
+                                "Others (Fork Lift, Generator, ...) show their latest Serviced Hours and Weekly Hours "
+                                "with the hours run in between. No next service is calculated for them."
+                            )
                     elif kind is HALF_SERVICE_KIND:
                         st.caption(
                             "Shows each vehicle's latest Half Serviced Mileage (orange) and latest "
@@ -2693,7 +2744,7 @@ elif phase in (
                 report_type_options = sorted(
                     {
                         t for t in vehicle_map.values()
-                        if t and not is_excluded_vehicle_type(t)
+                        if t and (not is_excluded_vehicle_type(t) or kind is SERVICE_KIND)
                         and kind["applies"](t)
                     },
                     key=lambda t: (vehicle_type_group_rank(t), t),
@@ -2712,7 +2763,7 @@ elif phase in (
                     # Same line layout as the Mileage Lines, one block per vehicle
                     # type group (Bike, Lorry, Car/Cab). Each block is ordered by
                     # KM left to the next one, smallest first.
-                    report_group_names = {0: "Bike", 1: "Lorry", 2: "Car/Cab", 3: "No Vehicle Type"}
+                    report_group_names = {0: "Bike", 1: "Lorry", 2: "Car/Cab", 3: "No Vehicle Type", 4: "Others"}
                     for report_rank in sorted({vehicle_type_group_rank(r["Vehicle Type"]) for r in report_rows}):
                         group_vehicles = [
                             r["Vehicle No"] for r in report_rows
