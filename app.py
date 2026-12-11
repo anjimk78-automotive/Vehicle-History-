@@ -49,7 +49,7 @@ DEFAULT_MILEAGE_LOG_SHEET_NAME = "MileageLog"
 # "Oil Type" is appended last so existing rows/columns never shift position.
 MILEAGE_LOG_COLUMNS = ["Timestamp", "Vehicle No", "Vehicle Type", "Mileage Type", "Date", "Mileage (KM)", "User", "Oil Type"]
 MILEAGE_TYPES = [
-    "Weekly Mileage", "Serviced Mileage", "Additive Changed Mileage",
+    "Weekly Mileage", "Serviced Mileage", "Half Serviced Mileage", "Additive Changed Mileage",
     "Diesel System Tune - Up Changed", "Brake Piston Cleaning Mileage",
 ]
 
@@ -80,8 +80,8 @@ BRAKE_DUE_WARN_DAYS = 14
 # Vehicle Nos are compared ignoring spaces and letter case.
 LORRY_5000_KM_VEHICLES = {"LB8797", "227-4969"}
 
-# Vehicles that are hidden from the Service Details, Chemical Additive
-# Details, Diesel System Tune - Up and Brake Piston Cleaning pages (Mileage
+# Vehicles that are hidden from the Service Details, Half Service Details,
+# Chemical Additive Details, Diesel System Tune - Up and Brake Piston Cleaning pages (Mileage
 # Lines and reports/PDFs), e.g. because the vehicle was sold. Compared
 # ignoring spaces, hyphens and letter case. Add more Vehicle Nos here if
 # other vehicles are sold later.
@@ -1055,6 +1055,27 @@ def is_lorry_type(vehicle_type):
     return "lorry" in str(vehicle_type).strip().lower()
 
 
+def next_half_service_interval(log_df, vehicle_no):
+    """Returns (km_interval, label) for the next Half Service: exactly half of
+    the normal service interval (Lorry LB 8797 and 227 - 4969: 5000 -> 2500 km,
+    all other Lorries: 6000 -> 3000 km, Car/Cab: 6000 -> 3000 km). Only Lorry
+    and Car/Cab use Half Service."""
+    interval, label = next_service_interval(log_df, vehicle_no)
+    if interval:
+        return interval // 2, f"Half {label}"
+    return None, ""
+
+
+HALF_SERVICE_KIND = {
+    "key": "half_service",
+    "mileage_type": "Half Serviced Mileage",
+    "last_caption": "Last Half Serviced",
+    "next_caption": "Next Half Service",
+    "report_title": "Half Service Report",
+    "interval": next_half_service_interval,
+}
+
+
 def next_diesel_interval(log_df, vehicle_no):
     """Returns (km_interval, label) for the next Diesel System Tune - Up.
     A single fixed interval (DIESEL_TUNEUP_INTERVAL_KM) is used."""
@@ -1094,16 +1115,19 @@ BRAKE_KIND = {
 # Lorry and Car/Cab, Diesel System Tune - Up: Lorry only, Brake Piston
 # Cleaning: Lorry and Car/Cab) and its interval.
 SERVICE_KIND["applies"] = lambda t: True
+HALF_SERVICE_KIND["applies"] = is_fixed_interval_type
 ADDITIVE_KIND["applies"] = is_fixed_interval_type
 DIESEL_KIND["applies"] = is_lorry_type
 BRAKE_KIND["applies"] = is_fixed_interval_type
 SERVICE_KIND["interval_km"] = None
+HALF_SERVICE_KIND["interval_km"] = "3000 (Car/Cab) / 2500 or 3000 (Lorry)"
 ADDITIVE_KIND["interval_km"] = ADDITIVE_INTERVAL_KM
 DIESEL_KIND["interval_km"] = DIESEL_TUNEUP_INTERVAL_KM
 BRAKE_KIND["interval_km"] = f"{BRAKE_PISTON_INTERVAL_KM_LORRY} (Lorry) / {BRAKE_PISTON_INTERVAL_KM_CAR} (Car/Cab)"
 # Optional second limit: the next one is also due this many months after the
 # last one (only Brake Piston Cleaning uses it).
 SERVICE_KIND["interval_months"] = None
+HALF_SERVICE_KIND["interval_months"] = None
 ADDITIVE_KIND["interval_months"] = None
 DIESEL_KIND["interval_months"] = None
 BRAKE_KIND["interval_months"] = BRAKE_PISTON_INTERVAL_MONTHS
@@ -1731,7 +1755,8 @@ with st.sidebar:
     # highlighted. The chosen section is kept in session state.
     SECTIONS = [
         "Record Entering", "View", "Vehicle Details", "Analytics",
-        "Mileage Inspection", "Service Details", "Chemical Additive Details",
+        "Mileage Inspection", "Service Details", "Half Service Details",
+        "Chemical Additive Details",
         "Diesel System Tune - Up", "Brake Piston Cleaning",
     ]
     if st.session_state.get("phase") not in SECTIONS:
@@ -2426,13 +2451,13 @@ elif phase == "Analytics":
                     st.dataframe(summary_display, use_container_width=True, hide_index=True)
 
 # =========================================================================
-# PHASES 5-9 — MILEAGE INSPECTION (Entering), SERVICE DETAILS, CHEMICAL
-# ADDITIVE DETAILS, DIESEL SYSTEM TUNE - UP and BRAKE PISTON CLEANING
-# (Mileage Lines + report each)
+# PHASES 5-10 — MILEAGE INSPECTION (Entering), SERVICE DETAILS, HALF SERVICE
+# DETAILS, CHEMICAL ADDITIVE DETAILS, DIESEL SYSTEM TUNE - UP and BRAKE
+# PISTON CLEANING (Mileage Lines + report each)
 # =========================================================================
 elif phase in (
-    "Mileage Inspection", "Service Details", "Chemical Additive Details",
-    "Diesel System Tune - Up", "Brake Piston Cleaning",
+    "Mileage Inspection", "Service Details", "Half Service Details",
+    "Chemical Additive Details", "Diesel System Tune - Up", "Brake Piston Cleaning",
 ):
     st.markdown(f"#### 🛣️ {phase}")
 
@@ -2444,10 +2469,12 @@ elif phase in (
         st.markdown("---")
 
     vehicle_types_available = sorted({t for t in vehicle_map.values() if t and not is_excluded_vehicle_type(t)})
-    # Chemical additive applies to Lorry and Car/Cab only; Diesel System
-    # Tune - Up applies to Lorry only; Brake Piston Cleaning applies to
-    # Lorry and Car/Cab only.
-    if phase == "Chemical Additive Details":
+    # Half service applies to Lorry and Car/Cab only; chemical additive
+    # applies to Lorry and Car/Cab only; Diesel System Tune - Up applies to
+    # Lorry only; Brake Piston Cleaning applies to Lorry and Car/Cab only.
+    if phase == "Half Service Details":
+        vehicle_types_available = [t for t in vehicle_types_available if HALF_SERVICE_KIND["applies"](t)]
+    elif phase == "Chemical Additive Details":
         vehicle_types_available = [t for t in vehicle_types_available if ADDITIVE_KIND["applies"](t)]
     elif phase == "Diesel System Tune - Up":
         vehicle_types_available = [t for t in vehicle_types_available if DIESEL_KIND["applies"](t)]
@@ -2480,12 +2507,14 @@ elif phase in (
             ml_vehicle_type = st.selectbox("Vehicle Type *", vehicle_types_available, key="mil_vehicle_type")
             ml_vehicle_options = sorted(v for v, t in vehicle_map.items() if t == ml_vehicle_type)
             ml_vehicle_no = st.selectbox("Vehicle No *", ml_vehicle_options, key="mil_vehicle_no")
+            # Half Serviced Mileage is only offered for Lorry and Car/Cab;
             # Additive Changed Mileage is only offered for Lorry and Car/Cab;
             # Diesel System Tune - Up Changed only for Lorry; Brake Piston
             # Cleaning Mileage only for Lorry and Car/Cab.
             ml_mileage_type_options = [
                 m for m in MILEAGE_TYPES
-                if (m != "Additive Changed Mileage" or ADDITIVE_KIND["applies"](ml_vehicle_type))
+                if (m != "Half Serviced Mileage" or HALF_SERVICE_KIND["applies"](ml_vehicle_type))
+                and (m != "Additive Changed Mileage" or ADDITIVE_KIND["applies"](ml_vehicle_type))
                 and (m != "Diesel System Tune - Up Changed" or DIESEL_KIND["applies"](ml_vehicle_type))
                 and (m != "Brake Piston Cleaning Mileage" or BRAKE_KIND["applies"](ml_vehicle_type))
             ]
@@ -2579,12 +2608,13 @@ elif phase in (
                 )
 
         # ---------------------------------------------------------------
-        # SERVICE DETAILS / CHEMICAL ADDITIVE DETAILS / DIESEL SYSTEM
-        # TUNE - UP / BRAKE PISTON CLEANING
+        # SERVICE DETAILS / HALF SERVICE DETAILS / CHEMICAL ADDITIVE DETAILS
+        # / DIESEL SYSTEM TUNE - UP / BRAKE PISTON CLEANING
         # ---------------------------------------------------------------
         else:
             kind = {
                 "Service Details": SERVICE_KIND,
+                "Half Service Details": HALF_SERVICE_KIND,
                 "Chemical Additive Details": ADDITIVE_KIND,
                 "Diesel System Tune - Up": DIESEL_KIND,
                 "Brake Piston Cleaning": BRAKE_KIND,
@@ -2632,6 +2662,14 @@ elif phase in (
                             "+ 5000 km (Castrol) or + 2500 km (Bajaj Genuine). "
                             "A red Next Service box means 500 km or fewer are left."
                         )
+                    elif kind is HALF_SERVICE_KIND:
+                        st.caption(
+                            "Shows each vehicle's latest Half Serviced Mileage (orange) and latest "
+                            "Weekly Mileage (white) with their dates. Next Half Service is the last half serviced "
+                            "mileage + half of the normal service interval: + 3000 km for Car/Cab, "
+                            "+ 2500 km for Lorry LB 8797 and 227 - 4969 (+ 3000 km for all other Lorries). "
+                            "A red Next Half Service box means 500 km or fewer are left."
+                        )
                     else:
                         st.caption(
                             f"Shows each vehicle's latest {kind['mileage_type']} (orange) and latest "
@@ -2648,7 +2686,7 @@ elif phase in (
                             )
 
             # -----------------------------------------------------------
-            # SERVICED REPORT / CHEMICAL ADDITIVE REPORT / DIESEL REPORT /
+            # SERVICED REPORT / HALF SERVICE REPORT / CHEMICAL ADDITIVE REPORT / DIESEL REPORT /
             # BRAKE PISTON CLEANING REPORT
             # -----------------------------------------------------------
             else:
@@ -2715,6 +2753,7 @@ elif phase in (
                     if _REPORTLAB_AVAILABLE:
                         pdf_prefix = {
                             "service": "serviced_report",
+                            "half_service": "half_service_report",
                             "additive": "chemical_additive_report",
                             "diesel": "diesel_system_tune_up_report",
                             "brake": "brake_piston_cleaning_report",
